@@ -1,9 +1,7 @@
 """
 FastAPI + WebSocket Live Parallel Googol-2048 RL Training & Visualization Server.
-
-Run via:
-    /projects/2048/.venv/bin/python /projects/2048/server.py
-Then open http://localhost:8048
+Supports 16..256 OpenMP-accelerated parallel arenas, Hyper speed, 5-tuple TC-TD RL,
+RL 2-ply Expectimax lookahead, PyTorch Deep DQN, and +1M-step Turbo Boost!
 """
 
 from __future__ import annotations
@@ -58,19 +56,20 @@ GEN_MAP = {
 
 
 class SimulationHub:
-    """Thread-safe controller owning the parallel 2048 arenas and live RL trainers."""
+    """Thread-safe controller owning up to 256 parallel 2048 arenas and OpenMP RL trainers."""
 
-    def __init__(self, num_envs: int = 16):
+    def __init__(self, num_envs: int = 128):
         self.lock = threading.RLock()
         self.num_envs = num_envs
         self.prog_mode_name = "googol_10"
         self.gen_mode_name = "random"
-        self.speed = "fast"  # slow | fast | full
-        self.mode = "rl_ntuple"  # rl_ntuple | rl_torch_dqn | smart | priority | random | human
+        self.speed = "hyper"  # slow | fast | full | hyper
+        self.mode = "rl_ntuple"
         self.paused = False
         self.auto_best_spotlight = True
         self.selected_env = 0
-        self.status_message = "Ready — Parallel RL training active!"
+        self.turbo_steps_remaining = 0
+        self.status_message = f"Hyper OpenMP RL active across {num_envs} parallel arenas!"
 
         self.env = VectorGoogol2048Env(
             num_envs=self.num_envs,
@@ -82,13 +81,13 @@ class SimulationHub:
         self.agents: dict[str, Any] = {
             "rl_ntuple": NTupleTDAgent(num_envs=self.num_envs),
             "rl_torch_dqn": TorchAfterstateDQNAgent(num_envs=self.num_envs),
-            "smart": ExpectimaxAgent(depth=3),
+            "smart": ExpectimaxAgent(),
             "priority": PriorityAgent(),
             "random": RandomAgent(),
         }
 
         # Global live stats
-        self.best_score: int = 0
+        self.best_score: float = 0.0
         self.best_exp: int = 0
         self.googol_hits: int = 0
         self.total_episodes: int = 0
@@ -96,10 +95,10 @@ class SimulationHub:
         self.highest_tile_counts: dict[int, int] = {}
 
         # Rolling episode stats for telemetry charts
-        self.recent_max_exps: deque[int] = deque(maxlen=50)
-        self.recent_rel_returns: deque[float] = deque(maxlen=50)
-        self.recent_losses: deque[float] = deque(maxlen=50)
-        self.chart_history: deque[dict[str, Any]] = deque(maxlen=240)
+        self.recent_max_exps: deque[int] = deque(maxlen=150)
+        self.recent_rel_returns: deque[float] = deque(maxlen=150)
+        self.recent_losses: deque[float] = deque(maxlen=80)
+        self.chart_history: deque[dict[str, Any]] = deque(maxlen=260)
 
         self._last_rate_time = time.perf_counter()
         self._last_rate_moves = 0
@@ -118,7 +117,7 @@ class SimulationHub:
             self.recent_losses.append(loss)
         for ep in finished:
             self.total_episodes += 1
-            sc = int(ep["score"])
+            sc = float(ep["score"])
             me = int(ep["max_exp"])
             if sc > self.best_score:
                 self.best_score = sc
@@ -130,40 +129,69 @@ class SimulationHub:
             self.recent_max_exps.append(me)
             self.recent_rel_returns.append(float(ep["rel_return"]))
 
-        # Also update live best_score & best_exp from currently active boards
         curr_max = int(self.env.boards.max())
         if curr_max > self.best_exp:
             self.best_exp = curr_max
-        for s in self.env.scores:
-            if s > self.best_score:
-                self.best_score = s
+        curr_best_s = float(self.env.scores.max())
+        if curr_best_s > self.best_score:
+            self.best_score = curr_best_s
 
     def _maybe_sample_chart(self, now: float) -> None:
-        if now - self._last_chart_time < 0.5:
+        if now - self._last_chart_time < 0.45:
             return
         self._last_chart_time = now
         live_exps = self.env.boards.max(axis=1)
         avg_exp = float(np.mean(self.recent_max_exps)) if self.recent_max_exps else float(np.mean(live_exps))
         peak_exp = max(int(np.max(live_exps)), max(self.recent_max_exps) if self.recent_max_exps else 0)
-        avg_ret = float(np.mean(self.recent_rel_returns)) if self.recent_rel_returns else float(np.mean(self.env.episode_rel_returns))
+        avg_ret = (
+            float(np.mean(self.recent_rel_returns))
+            if self.recent_rel_returns
+            else float(np.mean(self.env.episode_rel_returns))
+        )
         avg_loss = float(np.mean(self.recent_losses)) if self.recent_losses else 0.0
         agent = self.agents.get(self.mode)
         eps = agent.metrics().get("epsilon", 0.0) if agent else 0.0
 
         self.chart_history.append(
             {
-                "t": round(now, 1),
                 "episodes": self.total_episodes,
                 "moves": self.total_moves,
                 "avg_exp": round(avg_exp, 2),
                 "peak_exp": int(peak_exp),
                 "best_exp": int(self.best_exp),
                 "avg_ret": round(avg_ret, 1),
-                "loss": round(avg_loss, 4),
-                "sps": round(self.steps_per_sec, 1),
+                "loss": round(avg_loss, 3),
+                "sps": round(self.steps_per_sec, 0),
                 "epsilon": round(float(eps), 4),
             }
         )
+
+    def _choose_k_steps(self, agent: Any) -> tuple[int, float]:
+        if self.turbo_steps_remaining > 0 and self.mode == "rl_ntuple":
+            k = max(1, min(300, (self.turbo_steps_remaining + self.num_envs - 1) // self.num_envs))
+            return k, 0.004
+
+        if self.speed == "slow":
+            return 1, 0.22
+        if self.speed == "fast":
+            return 1, 0.045
+        if self.speed == "full":
+            if self.mode == "rl_ntuple":
+                return (3 if agent.lookahead >= 2 else 18), 0.03
+            if self.mode == "rl_torch_dqn":
+                return 2, 0.03
+            if self.mode == "smart":
+                return 1, 0.03
+            return 18, 0.03
+
+        # HYPER speed: maximum multi-step C OpenMP burst!
+        if self.mode == "rl_ntuple":
+            return (8 if agent.lookahead >= 2 else 140), 0.01
+        if self.mode == "rl_torch_dqn":
+            return 4, 0.01
+        if self.mode == "smart":
+            return 3, 0.01
+        return 140, 0.01
 
     def _loop(self) -> None:
         while self._running:
@@ -171,41 +199,25 @@ class SimulationHub:
             did_work = False
 
             with self.lock:
-                if not self.paused and self.mode != "human":
+                if (not self.paused or self.turbo_steps_remaining > 0) and self.mode != "human":
                     agent = self.agents[self.mode]
-                    # Determine burst size based on speed and agent computational cost
-                    if self.speed == "slow":
-                        burst = 1
-                        target_dt = 0.22
-                    elif self.speed == "fast":
-                        burst = 1
-                        target_dt = 0.045
-                    else:  # full speed!
-                        if self.mode == "rl_ntuple":
-                            burst = 60
-                        elif self.mode == "rl_torch_dqn":
-                            burst = 4
-                        elif self.mode == "smart":
-                            burst = 3
-                        else:
-                            burst = 40
-                        target_dt = 0.025
+                    k_steps, target_dt = self._choose_k_steps(agent)
 
-                    # Time-budgeted burst so UI never feels frozen
-                    deadline = t0 + 0.035
-                    for b_idx in range(burst):
-                        finished, loss = agent.step_parallel(self.env)
-                        self.total_moves += self.env.num_envs
-                        self._record_finished(finished, loss)
-                        did_work = True
-                        if b_idx >= 0 and time.perf_counter() >= deadline:
-                            break
+                    finished, loss = agent.run_k_steps(self.env, k_steps=k_steps)
+                    delta_moves = self.env.num_envs * k_steps
+                    self.total_moves += delta_moves
+                    if self.turbo_steps_remaining > 0:
+                        self.turbo_steps_remaining = max(0, self.turbo_steps_remaining - delta_moves)
+                        if self.turbo_steps_remaining == 0:
+                            self.status_message = f"Turbo +1M boost complete! Best: 2^{self.best_exp} ({format_tile_exp(self.best_exp)})"
+                    self._record_finished(finished, loss)
+                    did_work = True
                 else:
                     target_dt = 0.05
 
                 now = time.perf_counter()
                 dt_rate = now - self._last_rate_time
-                if dt_rate >= 0.4:
+                if dt_rate >= 0.35:
                     self.steps_per_sec = (self.total_moves - self._last_rate_moves) / dt_rate
                     self._last_rate_time = now
                     self._last_rate_moves = self.total_moves
@@ -215,34 +227,32 @@ class SimulationHub:
 
             elapsed = time.perf_counter() - t0
             sleep_for = target_dt - elapsed
-            if sleep_for > 0.001:
+            if sleep_for > 0.002:
                 time.sleep(sleep_for)
             else:
-                time.sleep(0.001)
+                time.sleep(0.002)
 
     def handle_command(self, cmd: dict[str, Any]) -> None:
         action = cmd.get("type", "")
         with self.lock:
             if action == "toggle_pause":
                 self.paused = not self.paused
-                self.status_message = "Paused" if self.paused else f"Running ({self.mode})"
-
-            elif action == "set_paused":
-                self.paused = bool(cmd.get("value", False))
+                self.status_message = "Paused" if self.paused else f"Running ({self.mode}, {self.num_envs} arenas)"
 
             elif action == "set_mode":
                 m = str(cmd.get("value", "rl_ntuple"))
                 if m in self.agents or m == "human":
                     self.mode = m
+                    self.turbo_steps_remaining = 0
                     for ag in self.agents.values():
                         ag.reset_episode_state()
                     self.status_message = f"Switched mode to {m}"
 
             elif action == "set_speed":
-                sp = str(cmd.get("value", "fast"))
-                if sp in ("slow", "fast", "full"):
+                sp = str(cmd.get("value", "hyper"))
+                if sp in ("slow", "fast", "full", "hyper"):
                     self.speed = sp
-                    self.status_message = f"Speed set to {sp.title()}"
+                    self.status_message = f"Speed set to {sp.upper()}"
 
             elif action == "set_gen_mode":
                 gm = str(cmd.get("value", "random"))
@@ -262,8 +272,8 @@ class SimulationHub:
                     self.status_message = f"Progression mode: {pm}"
 
             elif action == "set_num_envs":
-                n = int(cmd.get("value", 16))
-                n = max(1, min(64, n))
+                n = int(cmd.get("value", 128))
+                n = max(1, min(256, n))
                 if n != self.num_envs:
                     self.num_envs = n
                     self.env = VectorGoogol2048Env(
@@ -275,7 +285,7 @@ class SimulationHub:
                     for ag in self.agents.values():
                         ag.on_env_resize(self.num_envs)
                     self.selected_env = min(self.selected_env, self.num_envs - 1)
-                    self.status_message = f"Running {self.num_envs} parallel arenas"
+                    self.status_message = f"Running {self.num_envs} parallel OpenMP arenas"
 
             elif action == "toggle_train":
                 ag = self.agents.get(self.mode)
@@ -283,6 +293,24 @@ class SimulationHub:
                     ag.train_enabled = not ag.train_enabled
                     state = "ON (Learning)" if ag.train_enabled else "OFF (Eval only)"
                     self.status_message = f"RL Training: {state}"
+
+            elif action == "toggle_lookahead":
+                ag = self.agents["rl_ntuple"]
+                ag.lookahead = 2 if ag.lookahead == 1 else 1
+                self.status_message = (
+                    "RL 2-Ply Expectimax Lookahead ON (Grandmaster climbing!)"
+                    if ag.lookahead == 2
+                    else "RL 1-Ply Fast Training Mode"
+                )
+
+            elif action == "turbo_boost":
+                steps = int(cmd.get("steps", 1_000_000))
+                self.mode = "rl_ntuple"
+                self.agents["rl_ntuple"].train_enabled = True
+                self.agents["rl_ntuple"].lookahead = 1
+                self.paused = False
+                self.turbo_steps_remaining += steps
+                self.status_message = f"Turbo boosting +{steps:,} parallel RL steps..."
 
             elif action == "select_env":
                 idx = cmd.get("value", "auto")
@@ -295,11 +323,9 @@ class SimulationHub:
             elif action == "human_move":
                 move = int(cmd.get("move", -1))
                 if 0 <= move <= 3:
-                    # Step only the selected env (or all envs if user wants, here selected env!)
                     idx = self.selected_env if not self.auto_best_spotlight else 0
                     self.auto_best_spotlight = False
                     self.selected_env = idx
-                    # Apply single-env step using C directly via temporary 1-env call
                     sub = VectorGoogol2048Env(
                         num_envs=1,
                         prog_mode=self.env.prog_mode,
@@ -334,7 +360,7 @@ class SimulationHub:
                 self.status_message = "All parallel boards reset"
 
             elif action == "clear_stats":
-                self.best_score = 0
+                self.best_score = 0.0
                 self.best_exp = 0
                 self.googol_hits = 0
                 self.total_episodes = 0
@@ -378,37 +404,54 @@ class SimulationHub:
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
             max_exps = self.env.boards.max(axis=1)
-            if self.auto_best_spotlight:
-                # Spotlight the arena with highest tile (tie-break by score)
-                best_idx = 0
-                best_key = (-1, -1)
-                for i in range(self.num_envs):
-                    k = (int(max_exps[i]), self.env.scores[i])
-                    if k > best_key:
-                        best_key = k
-                        best_idx = i
-                spot_idx = best_idx
-            else:
-                spot_idx = min(self.selected_env, self.num_envs - 1)
+            scores = self.env.scores
+            floors = self.env.spawn_floors
+            ep_ids = self.env.episode_ids
 
-            arenas = []
-            for i in range(self.num_envs):
+            # Rank arenas for Auto-Follow Best and Top-5 leaderboard
+            order = np.lexsort((-scores, -max_exps))
+            best_idx = int(order[0])
+            spot_idx = best_idx if self.auto_best_spotlight else min(self.selected_env, self.num_envs - 1)
+
+            top5 = []
+            for idx in order[:5]:
+                i = int(idx)
                 me = int(max_exps[i])
-                arenas.append(
+                top5.append(
                     {
                         "id": i,
-                        "board": self.env.boards[i].tolist(),
-                        "score_fmt": format_big_int(self.env.scores[i]),
                         "max_exp": me,
                         "max_label": format_tile_exp(me),
-                        "floor": int(self.env.spawn_floors[i]),
-                        "episode": int(self.env.episode_ids[i]),
-                        "steps": int(self.env.episode_steps[i]),
-                        "googol_pct": round(min(100.0, (me / GOOGOL_EXP) * 100.0), 2),
+                        "score_fmt": format_big_int(float(scores[i])),
+                        "ep": int(ep_ids[i]),
                     }
                 )
 
-            # Build Highest Numbers table matching the screenshot
+            # Compact per-arena list for ultra-fast Canvas rendering of 128..256 boards
+            boards_list = self.env.boards.tolist()
+            arenas = [
+                {
+                    "id": i,
+                    "b": boards_list[i],
+                    "s": format_big_int(float(scores[i])),
+                    "m": int(max_exps[i]),
+                    "f": int(floors[i]),
+                    "e": int(ep_ids[i]),
+                }
+                for i in range(self.num_envs)
+            ]
+
+            spot_me = int(max_exps[spot_idx])
+            spotlight = {
+                "id": spot_idx,
+                "board": boards_list[spot_idx],
+                "score_fmt": format_big_int(float(scores[spot_idx])),
+                "max_exp": spot_me,
+                "max_label": format_tile_exp(spot_me),
+                "floor": int(floors[spot_idx]),
+                "episode": int(ep_ids[spot_idx]),
+            }
+
             total_ep = max(1, self.total_episodes)
             hist_rows = []
             for exp in sorted(self.highest_tile_counts.keys()):
@@ -440,6 +483,8 @@ class SimulationHub:
                     "auto_best": self.auto_best_spotlight,
                     "spotlight_idx": spot_idx,
                     "train_enabled": bool(agent_metrics.get("train_enabled", False)),
+                    "lookahead": int(self.agents["rl_ntuple"].lookahead),
+                    "turbo_remaining": int(self.turbo_steps_remaining),
                 },
                 "stats": {
                     "best_score_fmt": format_big_int(self.best_score),
@@ -449,19 +494,20 @@ class SimulationHub:
                     "googol_hits": self.googol_hits,
                     "total_episodes": self.total_episodes,
                     "total_moves": self.total_moves,
-                    "steps_per_sec": round(self.steps_per_sec, 1),
-                    "highest_numbers": hist_rows[-12:],  # show top 12 tiers cleanly
+                    "steps_per_sec": round(self.steps_per_sec, 0),
+                    "highest_numbers": hist_rows[-12:],
                     "status_message": self.status_message,
                 },
                 "agent": agent_metrics,
-                "spotlight": arenas[spot_idx],
+                "spotlight": spotlight,
+                "top5": top5,
                 "arenas": arenas,
                 "chart": list(self.chart_history),
             }
 
 
 app = FastAPI(title="Googol 2048 Parallel RL Simulator")
-hub = SimulationHub(num_envs=16)
+hub = SimulationHub(num_envs=128)
 
 
 @app.get("/")
@@ -482,8 +528,8 @@ async def websocket_endpoint(ws: WebSocket):
         try:
             while True:
                 payload = hub.snapshot()
-                await ws.send_text(json.dumps(payload))
-                await asyncio.sleep(0.05)  # 20 FPS live stream
+                await ws.send_text(json.dumps(payload, separators=(",", ":")))
+                await asyncio.sleep(0.055)  # ~18 FPS silky smooth even at 256 arenas
         except Exception:
             pass
 
@@ -500,9 +546,7 @@ async def websocket_endpoint(ws: WebSocket):
 
     send_task = asyncio.create_task(sender())
     recv_task = asyncio.create_task(receiver())
-    done, pending = await asyncio.wait(
-        {send_task, recv_task}, return_when=asyncio.FIRST_COMPLETED
-    )
+    _, pending = await asyncio.wait({send_task, recv_task}, return_when=asyncio.FIRST_COMPLETED)
     for t in pending:
         t.cancel()
 
@@ -512,5 +556,5 @@ if WEB_DIR.exists():
 
 
 if __name__ == "__main__":
-    print("Starting Googol-2048 Parallel RL Simulator on http://localhost:8048")
+    print("Starting Googol-2048 Parallel RL Simulator (128 OpenMP arenas) on http://localhost:8048")
     uvicorn.run(app, host="0.0.0.0", port=8048, log_level="info")

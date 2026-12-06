@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>2048 AI — Googol (10¹⁰⁰) Parallel RL Simulator</title>
+  <title>2048 AI — Googol (10¹⁰⁰) 128-Arena Parallel RL Simulator</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -14,10 +14,11 @@
         <div class="title-row">
           <h1>2048 AI</h1>
           <span class="googol-pill" title="Target: 2^333 ≈ 1.75 × 10^100 (Googol)">→ 10¹⁰⁰ GOOGOL</span>
+          <span class="omp-pill">OpenMP Parallel</span>
           <span id="conn-badge" class="conn-badge">Connecting…</span>
         </div>
         <p class="subtitle">
-          Watch parallel RL agents train live, join numbers, and climb all the way to a <strong>Googol (2³³³ ≈ 1.75×10¹⁰⁰)</strong>!
+          Watch <strong>128+ parallel RL agents</strong> train live with 5-Tuple TC-TD(0) &amp; PyTorch DQN and climb to a <strong>Googol (2³³³ ≈ 1.75×10¹⁰⁰)</strong>!
         </p>
       </div>
       <div class="scores-block">
@@ -36,7 +37,7 @@
       </div>
     </header>
 
-    <!-- Googol Progress Strip -->
+    <!-- Googol Progress & Milestones Strip -->
     <section class="googol-strip">
       <div class="strip-meta">
         <span><strong>Googol Progress:</strong> <span id="googol-exp-text">2⁰ / 2³³³</span> (<span id="googol-pct-text">0.00%</span>)</span>
@@ -44,19 +45,24 @@
           <span>Speed: <strong id="stat-sps">0</strong> moves/s</span>
           <span>Episodes: <strong id="stat-episodes">0</strong></span>
           <span>RL Steps: <strong id="stat-rl-steps">0</strong></span>
-          <span>Loss/TD: <strong id="stat-loss">0</strong></span>
+          <span>TD/Loss: <strong id="stat-loss">0</strong></span>
           <span>ε: <strong id="stat-eps">0</strong></span>
           <span>Googols: <strong id="stat-googols">0</strong></span>
         </span>
       </div>
       <div class="progress-track">
         <div id="googol-bar" class="progress-fill" style="width: 0%"></div>
-        <div class="tick" style="left: 3.3%" title="2^11 = 2048">2K</div>
-        <div class="tick" style="left: 6.0%" title="2^20 = 1M">1M</div>
-        <div class="tick" style="left: 12.0%" title="2^40 = 1T">1T</div>
-        <div class="tick" style="left: 30.0%" title="2^100 ≈ 1.3e30">10³⁰</div>
-        <div class="tick" style="left: 60.0%" title="2^200 ≈ 1.6e60">10⁶⁰</div>
-        <div class="tick" style="left: 100%" title="2^333 ≈ 1.75e100">10¹⁰⁰</div>
+      </div>
+      <div id="milestones-row" class="milestones-row">
+        <span class="ms" data-exp="11">2048</span>
+        <span class="ms" data-exp="12">4096</span>
+        <span class="ms" data-exp="14">16K</span>
+        <span class="ms" data-exp="20">1M</span>
+        <span class="ms" data-exp="30">1B</span>
+        <span class="ms" data-exp="40">1T</span>
+        <span class="ms" data-exp="100">10³⁰</span>
+        <span class="ms" data-exp="200">10⁶⁰</span>
+        <span class="ms ms-googol" data-exp="333">★ 10¹⁰⁰ GOOGOL</span>
       </div>
     </section>
 
@@ -75,19 +81,29 @@
           <span id="status-msg" class="status-msg">Ready</span>
           <span id="human-hint" class="human-hint hidden">Use Arrow Keys or WASD to play!</span>
         </div>
+        <!-- Live Top-5 Leaderboard -->
+        <div class="top5-bar">
+          <span class="top5-title">Top 5 Live:</span>
+          <div id="top5-list" class="top5-list"></div>
+        </div>
       </div>
 
-      <!-- Right: Classic Control Panel matching screenshot -->
+      <!-- Right: Classic Control Panel matching screenshot + RL boosters -->
       <aside class="control-panel">
         <div class="primary-actions">
           <button id="btn-pause" class="btn-primary">Pause</button>
           <button id="btn-train" class="btn-secondary active" title="Toggle live RL weight updates">Learn: ON</button>
         </div>
 
+        <div class="boost-actions">
+          <button id="btn-turbo" class="btn-turbo" title="Blast 1,000,000 parallel OpenMP RL training steps live">⚡ Turbo +1M Steps</button>
+          <button id="btn-lookahead" class="btn-lookahead" title="Enable 2-ply Expectimax lookahead using learned RL value weights">Lookahead: 1-Ply</button>
+        </div>
+
         <div class="panel-group">
           <div class="group-title">AI / RL Mode:</div>
-          <label class="radio-row"><input type="radio" name="mode" value="rl_ntuple" checked /> RL: N-Tuple TD (Fast)</label>
-          <label class="radio-row"><input type="radio" name="mode" value="rl_torch_dqn" /> RL: PyTorch DQN</label>
+          <label class="radio-row"><input type="radio" name="mode" value="rl_ntuple" checked /> RL: 5-Tuple TC-TD (OpenMP)</label>
+          <label class="radio-row"><input type="radio" name="mode" value="rl_torch_dqn" /> RL: PyTorch Deep DQN</label>
           <label class="radio-row"><input type="radio" name="mode" value="smart" /> Smart (Expectimax)</label>
           <label class="radio-row"><input type="radio" name="mode" value="priority" /> Priority-based</label>
           <label class="radio-row"><input type="radio" name="mode" value="random" /> Random</label>
@@ -97,8 +113,9 @@
         <div class="panel-row-2">
           <div class="panel-group">
             <div class="group-title">Speed:</div>
+            <label class="radio-row"><input type="radio" name="speed" value="hyper" checked /> Hyper ⚡</label>
             <label class="radio-row"><input type="radio" name="speed" value="full" /> Full</label>
-            <label class="radio-row"><input type="radio" name="speed" value="fast" checked /> Fast</label>
+            <label class="radio-row"><input type="radio" name="speed" value="fast" /> Fast</label>
             <label class="radio-row"><input type="radio" name="speed" value="slow" /> Slow</label>
           </div>
           <div class="panel-group">
@@ -118,11 +135,11 @@
         <div class="panel-group">
           <div class="group-title">Parallel Arenas:</div>
           <div class="env-pills" id="env-pills">
-            <button data-envs="4">4</button>
-            <button data-envs="8">8</button>
-            <button data-envs="16" class="active">16</button>
+            <button data-envs="16">16</button>
             <button data-envs="32">32</button>
             <button data-envs="64">64</button>
+            <button data-envs="128" class="active">128</button>
+            <button data-envs="256">256</button>
           </div>
         </div>
 
@@ -153,31 +170,33 @@
             <i class="dot dot-peak"></i>Peak Live Exp
           </span>
         </div>
-        <canvas id="chart-exp" width="560" height="170"></canvas>
+        <canvas id="chart-exp" class="telemetry-canvas" width="560" height="165"></canvas>
       </div>
       <div class="chart-card">
         <div class="chart-header">
-          <span>RL Loss / TD Error &amp; Relative Return</span>
+          <span>RL TD Error / Loss &amp; Relative Return</span>
           <span class="chart-legend">
             <i class="dot dot-loss"></i>TD / Loss
             <i class="dot dot-ret"></i>Avg Return
           </span>
         </div>
-        <canvas id="chart-loss" width="560" height="170"></canvas>
+        <canvas id="chart-loss" class="telemetry-canvas" width="560" height="165"></canvas>
       </div>
     </section>
 
-    <!-- Parallel Arenas Grid Wall -->
+    <!-- HiDPI Canvas Wall for 16..256 Parallel Arenas -->
     <section class="parallel-section">
       <div class="section-header">
-        <h2>All Parallel Arenas Running Live (<span id="arena-count-label">16</span> simultaneous boards)</h2>
-        <span class="section-hint">Click any arena to inspect it in the main board above</span>
+        <h2>All Parallel Arenas Running Live (<span id="arena-count-label">128</span> simultaneous boards)</h2>
+        <span class="section-hint">Click any arena on the canvas wall to spotlight it above</span>
       </div>
-      <div id="parallel-grid" class="parallel-grid"></div>
+      <div class="wall-wrap">
+        <canvas id="arena-wall" class="arena-wall"></canvas>
+      </div>
     </section>
 
     <footer class="footer">
-      Googol-2048 Parallel RL Lab · Exponent engine up to 2⁶⁵⁵³⁴ (Googol = 2³³³ ≈ 1.75×10¹⁰⁰) · C-accelerated + PyTorch Deep RL + Gymnasium API
+      Googol-2048 Parallel RL Lab · OpenMP C Engine + 5-Tuple TC-TD(0) + RL 2-Ply Lookahead + PyTorch DQN + Gymnasium API
     </footer>
   </div>
 

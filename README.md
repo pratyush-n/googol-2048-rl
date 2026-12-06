@@ -26,9 +26,10 @@ Then open **http://localhost:8048** in your browser.
   - Includes both `VectorGoogol2048Env` (parallel batch stepping) and `Googol2048GymEnv` (standard `gymnasium.Env`).
 
 - **Built-in RL Agents & AI Baselines (`agents/`)**:
-  - **[`agents/ntuple_td.py`](agents/ntuple_td.py)**: C-accelerated 6×4-tuple TD(0) Afterstate RL with 8× dihedral symmetry (~140k+ moves/sec on CPU).
+  - **[`agents/ntuple_td.py`](agents/ntuple_td.py)**: OpenMP-parallelized hybrid 4-tuple + 5-tuple Temporal Coherence TD(0) Afterstate RL with 8× dihedral symmetry (~500k–800k+ moves/sec across 128–256 arenas on CPU) plus optional **2-Ply RL Expectimax Lookahead** and **⚡ Turbo +1M Steps** boost.
   - **[`agents/torch_dqn.py`](agents/torch_dqn.py)**: PyTorch multi-branch CNN Afterstate Value Network (Double-DQN style with Experience Replay & Target Network).
-  - **[`agents/baselines.py`](agents/baselines.py)**: Expectimax (`Smart`), 1-ply `Priority-based` heuristic, and `Random`.
+  - **[`agents/baselines.py`](agents/baselines.py)**: OpenMP-accelerated Expectimax (`Smart`), 1-ply `Priority-based` heuristic, and `Random`.
+- **HiDPI Canvas Wall (`web/`)**: Renders 16–256 live parallel boards simultaneously at ~18–20 FPS with click-to-spotlight, Top-5 Live Leaderboard, and Googol milestone badges.
 
 - **Headless Fast Training CLI**:
   ```bash

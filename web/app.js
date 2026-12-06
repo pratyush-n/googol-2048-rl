@@ -2,24 +2,68 @@
   const GOOGOL_EXP = 333;
   const LOG10_2 = Math.log10(2);
 
-  // Classic 2048 tile colors for exponents 1..12, then rich cosmic spectrum up to Googol (2^333)!
   const CLASSIC_STYLES = {
     0:  { bg: "#cdc1b4", fg: "#776e65" },
-    1:  { bg: "#eee4da", fg: "#776e65" }, // 2
-    2:  { bg: "#ede0c8", fg: "#776e65" }, // 4
-    3:  { bg: "#f2b179", fg: "#f9f6f2" }, // 8
-    4:  { bg: "#f59563", fg: "#f9f6f2" }, // 16
-    5:  { bg: "#f67c5f", fg: "#f9f6f2" }, // 32
-    6:  { bg: "#f65e3b", fg: "#f9f6f2" }, // 64
-    7:  { bg: "#edcf72", fg: "#f9f6f2" }, // 128
-    8:  { bg: "#edcc61", fg: "#f9f6f2" }, // 256
-    9:  { bg: "#edc850", fg: "#f9f6f2" }, // 512
-    10: { bg: "#edc53f", fg: "#f9f6f2" }, // 1024
-    11: { bg: "#edc22e", fg: "#f9f6f2", glow: "0 0 18px rgba(243,215,116,0.65)" }, // 2048
-    12: { bg: "#3c3a32", fg: "#f9f6f2", glow: "0 0 16px rgba(60,58,50,0.45)" }, // 4096
+    1:  { bg: "#eee4da", fg: "#776e65" },
+    2:  { bg: "#ede0c8", fg: "#776e65" },
+    3:  { bg: "#f2b179", fg: "#f9f6f2" },
+    4:  { bg: "#f59563", fg: "#f9f6f2" },
+    5:  { bg: "#f67c5f", fg: "#f9f6f2" },
+    6:  { bg: "#f65e3b", fg: "#f9f6f2" },
+    7:  { bg: "#edcf72", fg: "#f9f6f2" },
+    8:  { bg: "#edcc61", fg: "#f9f6f2" },
+    9:  { bg: "#edc850", fg: "#f9f6f2" },
+    10: { bg: "#edc53f", fg: "#f9f6f2" },
+    11: { bg: "#edc22e", fg: "#f9f6f2", glow: "0 0 18px rgba(243,215,116,0.65)" },
+    12: { bg: "#3c3a32", fg: "#f9f6f2", glow: "0 0 16px rgba(60,58,50,0.45)" },
   };
 
-  function tileStyle(exp) {
+  // Precomputed fast lookup cache for Canvas tile colors & formatted labels (exponents 0..400)
+  const BG_CACHE = new Array(405);
+  const FG_CACHE = new Array(405);
+  const TXT_CACHE = new Array(405);
+
+  function formatTileExp(exp) {
+    if (exp <= 0) return "";
+    if (exp < 405 && TXT_CACHE[exp] !== undefined) return TXT_CACHE[exp];
+    let s;
+    if (exp <= 16) s = String(1 << exp);
+    else if (exp === GOOGOL_EXP) s = "1.7e100";
+    else {
+      const log10 = exp * LOG10_2;
+      const p10 = Math.floor(log10);
+      const mant = Math.pow(10, log10 - p10);
+      if (p10 < 15) {
+        const val = Math.pow(2, exp);
+        if (val < 1e6) s = `${Math.floor(val / 1000)}K`;
+        else if (val < 1e9) s = `${(val / 1e6).toFixed(1)}M`;
+        else if (val < 1e12) s = `${(val / 1e9).toFixed(1)}B`;
+        else s = `${(val / 1e12).toFixed(1)}T`;
+      } else {
+        s = `${mant.toFixed(1)}e${p10}`;
+      }
+    }
+    if (exp < 405) TXT_CACHE[exp] = s;
+    return s;
+  }
+
+  for (let e = 0; e < 405; e++) {
+    if (e <= 12) {
+      BG_CACHE[e] = CLASSIC_STYLES[e].bg;
+      FG_CACHE[e] = CLASSIC_STYLES[e].fg;
+    } else if (e >= GOOGOL_EXP) {
+      BG_CACHE[e] = "#d61f85";
+      FG_CACHE[e] = "#ffffff";
+    } else {
+      const hue = (260 + (e - 13) * 17) % 360;
+      const light = e > 60 ? 34 : 40;
+      BG_CACHE[e] = `hsl(${hue}, 68%, ${light}%)`;
+      FG_CACHE[e] = "#ffffff";
+    }
+    TXT_CACHE[e] = formatTileExp(e);
+  }
+
+  function heroStyle(exp) {
     if (exp <= 12) return CLASSIC_STYLES[exp] || CLASSIC_STYLES[0];
     if (exp >= GOOGOL_EXP) {
       return {
@@ -28,32 +72,12 @@
         glow: "0 0 22px rgba(255, 0, 128, 0.7)",
       };
     }
-    // Smooth procedural palette across 13..332
     const hue = (260 + (exp - 13) * 17) % 360;
-    const sat = 68;
-    const light = exp > 60 ? 34 : 40;
     return {
-      bg: `hsl(${hue}, ${sat}%, ${light}%)`,
+      bg: `hsl(${hue}, 68%, ${exp > 60 ? 34 : 40}%)`,
       fg: "#ffffff",
       glow: exp >= 20 ? `0 0 10px hsla(${hue}, 80%, 50%, 0.45)` : "",
     };
-  }
-
-  function formatTileExp(exp) {
-    if (exp <= 0) return "";
-    if (exp <= 16) return String(1 << exp);
-    if (exp === GOOGOL_EXP) return "1.7e100";
-    const log10 = exp * LOG10_2;
-    const p10 = Math.floor(log10);
-    const mant = Math.pow(10, log10 - p10);
-    if (p10 < 15) {
-      const val = Math.pow(2, exp);
-      if (val < 1e6) return `${Math.floor(val / 1000)}K`;
-      if (val < 1e9) return `${(val / 1e6).toFixed(1)}M`;
-      if (val < 1e12) return `${(val / 1e9).toFixed(1)}B`;
-      return `${(val / 1e12).toFixed(1)}T`;
-    }
-    return `${mant.toFixed(1)}e${p10}`;
   }
 
   function lenClass(txt) {
@@ -64,7 +88,7 @@
     return "";
   }
 
-  // DOM references
+  // DOM refs
   const connBadge = document.getElementById("conn-badge");
   const heroScoreEl = document.getElementById("hero-score");
   const bestScoreEl = document.getElementById("best-score");
@@ -78,22 +102,27 @@
   const statLoss = document.getElementById("stat-loss");
   const statEps = document.getElementById("stat-eps");
   const statGoogols = document.getElementById("stat-googols");
+  const milestonesRow = document.getElementById("milestones-row");
   const spotlightLabel = document.getElementById("spotlight-label");
   const btnAutoBest = document.getElementById("btn-auto-best");
   const heroBoardEl = document.getElementById("hero-board");
   const statusMsgEl = document.getElementById("status-msg");
   const humanHintEl = document.getElementById("human-hint");
+  const top5ListEl = document.getElementById("top5-list");
   const btnPause = document.getElementById("btn-pause");
   const btnTrain = document.getElementById("btn-train");
+  const btnTurbo = document.getElementById("btn-turbo");
+  const btnLookahead = document.getElementById("btn-lookahead");
   const highestListEl = document.getElementById("highest-list");
-  const parallelGridEl = document.getElementById("parallel-grid");
   const arenaCountLabel = document.getElementById("arena-count-label");
   const envPills = document.getElementById("env-pills");
 
   const chartExpCanvas = document.getElementById("chart-exp");
   const chartLossCanvas = document.getElementById("chart-loss");
+  const wallCanvas = document.getElementById("arena-wall");
+  const wallCtx = wallCanvas.getContext("2d");
 
-  // Build hero board 16 tiles once
+  // Hero 16 DOM tiles
   const heroTiles = [];
   for (let i = 0; i < 16; i++) {
     const t = document.createElement("div");
@@ -107,61 +136,12 @@
     heroTiles.push({ el: t, valSpan, subSpan });
   }
 
-  // Parallel arena DOM cache
-  let arenaCards = [];
-
-  function ensureArenaCards(count) {
-    if (arenaCards.length === count) return;
-    parallelGridEl.innerHTML = "";
-    arenaCards = [];
-    for (let i = 0; i < count; i++) {
-      const card = document.createElement("div");
-      card.className = "arena-card";
-      card.addEventListener("click", () => sendCmd({ type: "select_env", value: i }));
-
-      const meta = document.createElement("div");
-      meta.className = "arena-meta";
-      const badge = document.createElement("span");
-      badge.className = "arena-badge";
-      badge.textContent = `#${i}`;
-      const maxSpan = document.createElement("span");
-      maxSpan.className = "arena-max";
-      meta.appendChild(badge);
-      meta.appendChild(maxSpan);
-
-      const miniBoard = document.createElement("div");
-      miniBoard.className = "board mini-board";
-      const cells = [];
-      for (let c = 0; c < 16; c++) {
-        const cell = document.createElement("div");
-        cell.className = "tile";
-        miniBoard.appendChild(cell);
-        cells.push(cell);
-      }
-
-      const sub = document.createElement("div");
-      sub.className = "arena-sub";
-      const scoreSpan = document.createElement("span");
-      const epSpan = document.createElement("span");
-      sub.appendChild(scoreSpan);
-      sub.appendChild(epSpan);
-
-      card.appendChild(meta);
-      card.appendChild(miniBoard);
-      card.appendChild(sub);
-      parallelGridEl.appendChild(card);
-
-      arenaCards.push({ card, maxSpan, cells, scoreSpan, epSpan });
-    }
-    arenaCountLabel.textContent = String(count);
-  }
-
   function renderHeroBoard(board) {
     for (let i = 0; i < 16; i++) {
       const exp = board[i];
       const { el, valSpan, subSpan } = heroTiles[i];
       const txt = formatTileExp(exp);
-      const st = tileStyle(exp);
+      const st = heroStyle(exp);
       el.className = `tile ${lenClass(txt)}`;
       el.style.background = st.bg;
       el.style.color = st.fg;
@@ -171,24 +151,128 @@
     }
   }
 
-  function renderArenaCard(cardObj, arena, isSelected) {
-    cardObj.card.className = isSelected ? "arena-card selected" : "arena-card";
-    cardObj.maxSpan.textContent = arena.max_exp > 0 ? `${arena.max_label} (2^${arena.max_exp})` : "0";
-    cardObj.scoreSpan.textContent = `Score: ${arena.score_fmt}`;
-    cardObj.epSpan.textContent = `Ep ${arena.episode}`;
+  // Ultra-fast HiDPI Canvas renderer for 16..256 parallel arenas (< 3ms per frame!)
+  let wallLayout = { cols: 8, cardW: 130, cardH: 150, gap: 8, count: 0 };
 
-    const board = arena.board;
-    for (let i = 0; i < 16; i++) {
-      const exp = board[i];
-      const cell = cardObj.cells[i];
-      const txt = formatTileExp(exp);
-      const st = tileStyle(exp);
-      cell.className = `tile ${lenClass(txt)}`;
-      cell.style.background = st.bg;
-      cell.style.color = st.fg;
-      cell.textContent = txt;
+  function renderArenaWall(arenas, spotlightIdx) {
+    const count = arenas.length;
+    const containerW = wallCanvas.parentElement.clientWidth - 20;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    // Choose crisp card size based on arena count & screen width
+    const minCardW = count >= 128 ? 118 : count >= 64 ? 132 : 155;
+    const gap = 8;
+    const cols = Math.max(2, Math.floor((containerW + gap) / (minCardW + gap)));
+    const rows = Math.ceil(count / cols);
+    const cardW = (containerW - gap * (cols - 1)) / cols;
+    const headerH = 18;
+    const footerH = 15;
+    const boardPad = 4;
+    const boardSize = cardW - 10;
+    const cardH = Math.ceil(headerH + boardSize + footerH + 10);
+    const totalH = rows * cardH + (rows - 1) * gap;
+
+    wallLayout = { cols, cardW, cardH, gap, count };
+
+    const targetW = Math.floor(containerW * dpr);
+    const targetH = Math.floor(totalH * dpr);
+    if (wallCanvas.width !== targetW || wallCanvas.height !== targetH) {
+      wallCanvas.width = targetW;
+      wallCanvas.height = targetH;
+      wallCanvas.style.height = `${totalH}px`;
     }
+
+    wallCtx.save();
+    wallCtx.scale(dpr, dpr);
+    wallCtx.clearRect(0, 0, containerW, totalH);
+
+    const tileGap = 3;
+    const tileSize = (boardSize - boardPad * 2 - tileGap * 3) / 4;
+    const showText = tileSize >= 17;
+
+    wallCtx.textAlign = "center";
+    wallCtx.textBaseline = "middle";
+
+    for (let idx = 0; idx < count; idx++) {
+      const a = arenas[idx];
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      const x = c * (cardW + gap);
+      const y = r * (cardH + gap);
+      const isSpot = idx === spotlightIdx;
+
+      // Card background & border
+      wallCtx.fillStyle = isSpot ? "#f5efff" : "#faf6ee";
+      wallCtx.fillRect(x, y, cardW, cardH);
+      wallCtx.strokeStyle = isSpot ? "#6f42c1" : "#dfd6c8";
+      wallCtx.lineWidth = isSpot ? 2.2 : 1;
+      wallCtx.strokeRect(x + 0.5, y + 0.5, cardW - 1, cardH - 1);
+
+      // Header: #id on left, max tile on right
+      wallCtx.fillStyle = "#5c534a";
+      wallCtx.font = "bold 10px sans-serif";
+      wallCtx.textAlign = "left";
+      wallCtx.fillText(`#${a.id}`, x + 5, y + 11);
+
+      wallCtx.fillStyle = a.m >= 12 ? "#6f42c1" : "#8f7a66";
+      wallCtx.textAlign = "right";
+      const maxTxt = a.m > 0 ? `${formatTileExp(a.m)}` : "0";
+      wallCtx.fillText(maxTxt, x + cardW - 5, y + 11);
+
+      // 4x4 board container
+      const bx = x + 5;
+      const by = y + headerH + 2;
+      wallCtx.fillStyle = "#bbada0";
+      wallCtx.fillRect(bx, by, boardSize, boardSize);
+
+      // 16 tiles
+      const b = a.b;
+      wallCtx.textAlign = "center";
+      for (let t = 0; t < 16; t++) {
+        const exp = b[t];
+        const tr = t >> 2;
+        const tc = t & 3;
+        const tx = bx + boardPad + tc * (tileSize + tileGap);
+        const ty = by + boardPad + tr * (tileSize + tileGap);
+
+        wallCtx.fillStyle = exp < 405 ? BG_CACHE[exp] : "#d61f85";
+        wallCtx.fillRect(tx, ty, tileSize, tileSize);
+
+        if (exp > 0 && showText) {
+          const txt = exp < 405 ? TXT_CACHE[exp] : formatTileExp(exp);
+          wallCtx.fillStyle = exp < 405 ? FG_CACHE[exp] : "#ffffff";
+          const fSize = txt.length >= 5 ? 7 : txt.length === 4 ? 8 : 9.5;
+          wallCtx.font = `800 ${fSize}px sans-serif`;
+          wallCtx.fillText(txt, tx + tileSize / 2, ty + tileSize / 2 + 0.5);
+        }
+      }
+
+      // Footer: score & episode
+      const fy = by + boardSize + 10;
+      wallCtx.fillStyle = "#85796e";
+      wallCtx.font = "600 9.5px sans-serif";
+      wallCtx.textAlign = "left";
+      wallCtx.fillText(a.s, x + 5, fy);
+      wallCtx.textAlign = "right";
+      wallCtx.fillText(`E${a.e}`, x + cardW - 5, fy);
+    }
+
+    wallCtx.restore();
   }
+
+  wallCanvas.addEventListener("click", (evt) => {
+    const rect = wallCanvas.getBoundingClientRect();
+    const mx = evt.clientX - rect.left;
+    const my = evt.clientY - rect.top;
+    const { cols, cardW, cardH, gap, count } = wallLayout;
+    const c = Math.floor(mx / (cardW + gap));
+    const r = Math.floor(my / (cardH + gap));
+    if (c < 0 || c >= cols || r < 0) return;
+    const idx = r * cols + c;
+    if (idx >= 0 && idx < count) {
+      sendCmd({ type: "select_env", value: idx });
+    }
+  });
 
   function drawLineChart(canvas, history, seriesDefs) {
     const ctx = canvas.getContext("2d");
@@ -200,7 +284,6 @@
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
-    // Grid lines
     ctx.strokeStyle = "#ebe3d6";
     ctx.lineWidth = 1;
     for (let g = 0; g <= 4; g++) {
@@ -235,7 +318,6 @@
       });
       ctx.stroke();
 
-      // Axis labels for first series on left, second on right
       ctx.fillStyle = s.color;
       ctx.font = "bold 10px sans-serif";
       if (idx === 0) {
@@ -247,7 +329,6 @@
       }
     });
 
-    // Bottom episode range
     ctx.fillStyle = "#8d8176";
     ctx.font = "10px sans-serif";
     const firstEp = history[0].episodes || 0;
@@ -288,12 +369,27 @@
     statEps.textContent = ag.epsilon !== undefined ? String(ag.epsilon) : "0";
     statGoogols.textContent = String(st.googol_hits);
 
-    spotlightLabel.textContent = `Arena #${spot.id} · Ep ${spot.episode} · Max 2^${spot.max_exp} (${spot.max_label || 0}) · Spawn Floor 2^${spot.floor}`;
+    // Light up unlocked Googol milestones
+    milestonesRow.querySelectorAll(".ms").forEach((el) => {
+      el.classList.toggle("hit", st.best_exp >= Number(el.dataset.exp));
+    });
+
+    spotlightLabel.textContent = `Arena #${spot.id} · Ep ${spot.episode} · Max 2^${spot.max_exp} (${spot.max_label || 0}) · Floor 2^${spot.floor}`;
     btnAutoBest.classList.toggle("active", cfg.auto_best);
 
     renderHeroBoard(spot.board);
     statusMsgEl.textContent = st.status_message;
     humanHintEl.classList.toggle("hidden", cfg.mode !== "human");
+
+    // Top-5 live leaderboard chips
+    if (state.top5) {
+      top5ListEl.innerHTML = state.top5
+        .map(
+          (t) =>
+            `<button class="top5-chip ${t.id === cfg.spotlight_idx ? "selected" : ""}" data-id="${t.id}">#${t.id} · ${t.max_label || 0} (2^${t.max_exp}) · ${t.score_fmt}</button>`
+        )
+        .join("");
+    }
 
     btnPause.textContent = cfg.paused ? "Resume" : "Pause";
     const isRL = cfg.mode === "rl_ntuple" || cfg.mode === "rl_torch_dqn";
@@ -301,6 +397,15 @@
     btnTrain.style.opacity = isRL ? "1" : "0.5";
     btnTrain.textContent = cfg.train_enabled ? "Learn: ON" : "Learn: OFF";
     btnTrain.classList.toggle("active", isRL && cfg.train_enabled);
+
+    const boosting = cfg.turbo_remaining > 0;
+    btnTurbo.classList.toggle("boosting", boosting);
+    btnTurbo.textContent = boosting
+      ? `⚡ Boosting (${(cfg.turbo_remaining / 1000).toFixed(0)}k left)`
+      : "⚡ Turbo +1M Steps";
+
+    btnLookahead.textContent = cfg.lookahead >= 2 ? "Lookahead: 2-Ply ★" : "Lookahead: 1-Ply";
+    btnLookahead.classList.toggle("active", cfg.lookahead >= 2);
 
     syncRadios("mode", cfg.mode);
     syncRadios("speed", cfg.speed);
@@ -310,6 +415,7 @@
     envPills.querySelectorAll("button").forEach((b) => {
       b.classList.toggle("active", Number(b.dataset.envs) === cfg.num_envs);
     });
+    arenaCountLabel.textContent = String(state.arenas.length);
 
     // Highest numbers histogram
     if (st.highest_numbers && st.highest_numbers.length > 0) {
@@ -323,11 +429,8 @@
       highestListEl.innerHTML = `<div class="empty-hint">Waiting for completed episodes…</div>`;
     }
 
-    // Parallel arenas grid
-    ensureArenaCards(state.arenas.length);
-    for (let i = 0; i < state.arenas.length; i++) {
-      renderArenaCard(arenaCards[i], state.arenas[i], i === cfg.spotlight_idx);
-    }
+    // Render 16..256 parallel arenas on HiDPI Canvas
+    renderArenaWall(state.arenas, cfg.spotlight_idx);
 
     // Live charts
     drawLineChart(chartExpCanvas, state.chart, [
@@ -335,12 +438,11 @@
       { key: "peak_exp", color: "#6f42c1", fixedMin: 0, dec: 0 },
     ]);
     drawLineChart(chartLossCanvas, state.chart, [
-      { key: "loss", color: "#c0392b", fixedMin: 0, dec: 2 },
+      { key: "loss", color: "#c0392b", fixedMin: 0, dec: 1 },
       { key: "avg_ret", color: "#27ae60", fixedMin: 0, dec: 0 },
     ]);
   }
 
-  // WebSocket management with auto-reconnect
   let ws = null;
   function sendCmd(obj) {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -370,10 +472,17 @@
     ws.onerror = () => ws.close();
   }
 
-  // Control event listeners
+  // Event listeners
   btnPause.addEventListener("click", () => sendCmd({ type: "toggle_pause" }));
   btnTrain.addEventListener("click", () => sendCmd({ type: "toggle_train" }));
+  btnTurbo.addEventListener("click", () => sendCmd({ type: "turbo_boost", steps: 1000000 }));
+  btnLookahead.addEventListener("click", () => sendCmd({ type: "toggle_lookahead" }));
   btnAutoBest.addEventListener("click", () => sendCmd({ type: "select_env", value: "auto" }));
+
+  top5ListEl.addEventListener("click", (evt) => {
+    const btn = evt.target.closest(".top5-chip");
+    if (btn) sendCmd({ type: "select_env", value: Number(btn.dataset.id) });
+  });
 
   document.querySelectorAll('input[name="mode"]').forEach((el) =>
     el.addEventListener("change", () => sendCmd({ type: "set_mode", value: el.value }))
@@ -398,7 +507,6 @@
   document.getElementById("btn-reset-boards").addEventListener("click", () => sendCmd({ type: "reset_boards" }));
   document.getElementById("btn-clear-stats").addEventListener("click", () => sendCmd({ type: "clear_stats" }));
 
-  // Keyboard support for Play Myself mode (0=UP, 1=RIGHT, 2=DOWN, 3=LEFT)
   const KEY_TO_MOVE = {
     ArrowUp: 0, w: 0, W: 0,
     ArrowRight: 1, d: 1, D: 1,

@@ -1,9 +1,10 @@
 """
-Scale-Invariant N-Tuple TD(0) Afterstate RL Agent (C-accelerated).
+OpenMP Hybrid 4-Tuple + 5-Tuple Temporal Coherence TD(0) Afterstate RL Agent.
 
-Uses 6 complementary 4-tuples with 8x dihedral symmetry (393,216 weights) indexed
-by relative tile exponents [0..15]. Learns rapidly on CPU across parallel environments
-and transfers zero-shot from 2048 all the way to Googol (2^333 > 10^100).
+- 4x 4-tuples + 4x 5-tuples with 8x dihedral symmetry (4,456,448 weights, ~17 MB)
+- Temporal Coherence (TC) adaptive per-weight learning rate (Jaśkowski 2018)
+- Multi-step pure-C OpenMP execution across 128..256+ parallel arenas
+- Optional 2-ply Expectimax lookahead using the learned value function for massive tile leaps!
 """
 
 from __future__ import annotations
@@ -14,32 +15,34 @@ from typing import Any
 
 import numpy as np
 
-from env.game2048 import GOOGOL_EXP, VectorGoogol2048Env
-
-NUM_TUPLES = 6
-TUPLE_LUT_SIZE = 65536
+from env.game2048 import VectorGoogol2048Env, load_fast_lib
 
 
 class NTupleTDAgent:
     name = "rl_ntuple"
-    label = "RL: N-Tuple TD(0)"
+    label = "RL: 5-Tuple TC-TD(0)"
 
     def __init__(
         self,
-        num_envs: int = 16,
-        alpha_start: float = 0.08,
-        alpha_min: float = 0.01,
-        eps_start: float = 0.04,
-        eps_min: float = 0.001,
-        decay_steps: int = 2_000_000,
+        num_envs: int = 128,
+        alpha: float = 0.14,
+        eps_start: float = 0.03,
+        eps_min: float = 0.0005,
+        decay_steps: int = 10_000_000,
+        lookahead: int = 1,
     ):
-        self.alpha_start = alpha_start
-        self.alpha_min = alpha_min
+        lib = load_fast_lib()
+        self.total_weights = int(lib.get_ntuple_total_weights())
+        self.alpha = alpha
         self.eps_start = eps_start
         self.eps_min = eps_min
         self.decay_steps = decay_steps
+        self.lookahead = int(lookahead)
 
-        self.weights = np.zeros(NUM_TUPLES * TUPLE_LUT_SIZE, dtype=np.float32)
+        self.weights = np.zeros(self.total_weights, dtype=np.float32)
+        self.tc_e = np.zeros(self.total_weights, dtype=np.float32)
+        self.tc_a = np.zeros(self.total_weights, dtype=np.float32)
+
         self.total_steps = 0
         self.last_td_error = 0.0
         self.train_enabled = True
@@ -51,11 +54,6 @@ class NTupleTDAgent:
         self.prev_afterstates = np.zeros((num_envs, 16), dtype=np.uint16)
         self.prev_floors = np.ones(num_envs, dtype=np.uint16)
         self.has_prev = np.zeros(num_envs, dtype=np.uint8)
-        self._actions = np.zeros(num_envs, dtype=np.int32)
-        self._done = np.zeros(num_envs, dtype=np.uint8)
-        self._merge_counts = np.zeros(num_envs, dtype=np.int32)
-        self._merged_exps = np.zeros((num_envs, 8), dtype=np.uint16)
-        self._rel_rewards = np.zeros(num_envs, dtype=np.float32)
 
     def on_env_resize(self, num_envs: int) -> None:
         self._resize_buffers(num_envs)
@@ -68,83 +66,73 @@ class NTupleTDAgent:
 
     def reset_weights(self) -> None:
         self.weights.fill(0.0)
+        self.tc_e.fill(0.0)
+        self.tc_a.fill(0.0)
         self.total_steps = 0
         self.last_td_error = 0.0
         self.has_prev[:] = 0
 
     @property
-    def current_alpha(self) -> float:
-        frac = min(1.0, self.total_steps / max(1, self.decay_steps))
-        return self.alpha_start * (1.0 - frac) + self.alpha_min * frac
-
-    @property
     def current_epsilon(self) -> float:
-        if not self.train_enabled:
+        if not self.train_enabled or self.lookahead >= 2:
             return 0.0
-        frac = min(1.0, self.total_steps / max(1, self.decay_steps * 0.5))
+        frac = min(1.0, self.total_steps / max(1, self.decay_steps))
         return self.eps_start * (1.0 - frac) + self.eps_min * frac
 
-    def step_parallel(self, env: VectorGoogol2048Env) -> tuple[list[dict[str, Any]], float]:
-        """Run one parallel RL action + TD(0) update + env step across all N environments in C."""
+    def run_k_steps(self, env: VectorGoogol2048Env, k_steps: int = 1) -> tuple[list[dict[str, Any]], float]:
+        """Run `k_steps` consecutive steps across all parallel arenas inside OpenMP C!"""
         if env.num_envs != self.num_envs:
             self._resize_buffers(env.num_envs)
 
-        alpha = float(self.current_alpha)
+        k_steps = max(1, int(k_steps))
         eps = float(self.current_epsilon)
 
-        td_err = env.lib.ntuple_train_step_batch(
+        td_err = env.lib.ntuple_run_k_steps(
             env.num_envs,
+            k_steps,
             self.weights.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            self.tc_e.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            self.tc_a.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             env.boards.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
             env.spawn_floors.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
+            env.scores.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            env.episode_steps.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            env.episode_ids.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            env.episode_rel_returns.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             self.prev_afterstates.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
             self.prev_floors.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
             self.has_prev.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-            ctypes.c_float(alpha),
+            ctypes.c_float(self.alpha),
             ctypes.c_float(eps),
             ctypes.c_int(1 if self.train_enabled else 0),
+            ctypes.c_int(self.lookahead),
             ctypes.c_int(env.prog_mode),
             ctypes.c_int(env.gen_mode),
             env.rng_states.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
-            self._actions.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            self._done.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-            self._merge_counts.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            self._merged_exps.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
-            self._rel_rewards.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            env.max_ep_out,
+            env._ep_count.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            env._ep_env.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            env._ep_max_exp.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)),
+            env._ep_score.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            env._ep_steps.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            env._ep_rel_ret.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         )
 
-        self.total_steps += env.num_envs
+        self.total_steps += env.num_envs * k_steps
         self.last_td_error = float(td_err)
+        return env.collect_ep_buffer(), self.last_td_error
 
-        env.accumulate_scores(self._merge_counts, self._merged_exps, self._rel_rewards)
-
-        finished = []
-        for i in range(env.num_envs):
-            if self._done[i]:
-                max_e = int(env.boards[i].max())
-                finished.append(
-                    {
-                        "env_idx": i,
-                        "score": env.scores[i],
-                        "max_exp": max_e,
-                        "steps": int(env.episode_steps[i]),
-                        "rel_return": float(env.episode_rel_returns[i]),
-                        "reached_googol": max_e >= GOOGOL_EXP,
-                    }
-                )
-                env.episode_ids[i] += 1
-                env.reset_env(i)
-                self.has_prev[i] = 0
-
-        return finished, self.last_td_error
+    def step_parallel(self, env: VectorGoogol2048Env) -> tuple[list[dict[str, Any]], float]:
+        return self.run_k_steps(env, k_steps=1)
 
     def metrics(self) -> dict[str, Any]:
         return {
             "agent": self.name,
             "total_steps": self.total_steps,
-            "loss": round(self.last_td_error, 3),
+            "loss": round(self.last_td_error, 2),
             "epsilon": round(self.current_epsilon, 4),
-            "lr": round(self.current_alpha, 5),
+            "lr": round(self.alpha, 4),
+            "lookahead": self.lookahead,
             "train_enabled": self.train_enabled,
         }
 
@@ -153,6 +141,8 @@ class NTupleTDAgent:
         np.savez_compressed(
             path,
             weights=self.weights,
+            tc_e=self.tc_e,
+            tc_a=self.tc_a,
             total_steps=np.int64(self.total_steps),
         )
 
@@ -163,6 +153,12 @@ class NTupleTDAgent:
         w = data["weights"]
         if w.shape == self.weights.shape:
             self.weights[:] = w.astype(np.float32)
+            if "tc_e" in data and data["tc_e"].shape == self.tc_e.shape:
+                self.tc_e[:] = data["tc_e"].astype(np.float32)
+                self.tc_a[:] = data["tc_a"].astype(np.float32)
+            else:
+                self.tc_e.fill(0.0)
+                self.tc_a.fill(0.0)
             self.total_steps = int(data["total_steps"]) if "total_steps" in data else 0
             self.has_prev[:] = 0
             return True
