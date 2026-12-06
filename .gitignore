@@ -1,0 +1,23 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Compiled shared libraries (auto-compiled on first run from env/_fast2048.c)
+env/*.so
+env/*.dll
+env/*.dylib
+
+# Trained checkpoints & logs
+checkpoints/
+*.pt
+*.npz
+*.log
+
+# Secrets / local env
+.env
+.env.*
